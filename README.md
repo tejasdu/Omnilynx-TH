@@ -1,3 +1,4 @@
+<img width="1467" height="796" alt="Screenshot 2026-12-29 at 1 50 16 PM" src="https://github.com/user-attachments/assets/8ba9b385-f2cf-4a08-a6a0-5752ffb3eb30" />
 # Support ticket inbox
 
 A shared inbox for support agents to find urgent requests, correct priorities and resolve tickets.
