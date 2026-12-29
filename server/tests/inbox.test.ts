@@ -246,3 +246,99 @@ test('an agent can correct priority, resolve a ticket and reopen it without losi
   ])
   expect((await app.inject().get(url)).json().tags).toEqual(['billing'])
 })
+
+test('search accepts copied and displayed IDs and respects filters', async () => {
+  const { app, db } = setup()
+  const ticket = insertTicket(db, data)
+  insertTicket(db, data)
+  const short = ticket.id.slice(2, 10).toUpperCase()
+  for (const q of [ticket.id, short, '#' + short, 'Ticket #' + short]) {
+    const result = await app.inject().get('/api/tickets').query({ q })
+    expect(result.json().tickets).toMatchObject([{ id: ticket.id }])
+  }
+  const hidden = await app.inject().get('/api/tickets').query({ q: ticket.id, status: 'resolved' })
+  expect(hidden.json().tickets).toEqual([])
+})
+
+test('saved tags can be reused across the inbox and searched alongside subject text', async () => {
+  const { app, db } = setup()
+  const match = insertTicket(db, { ...data, tags: [' Refund ', 'refund'] })
+  const other = insertTicket(db, { ...data, tags: ['vip', 'Refund'] }, 100, 'resolved')
+  expect((await app.inject().get('/api/tags')).json()).toEqual(['refund', 'vip'])
+  const results = await app.inject().get('/api/tickets').query({ q: 'login REFUND', status: 'active' })
+  expect(results.json().tickets).toMatchObject([{ id: match.id }])
+  await app
+    .inject()
+    .patch('/api/tickets/' + other.id)
+    .payload({ tags: ['Partner'] })
+  expect((await app.inject().get('/api/tags')).json()).toEqual(['partner', 'refund'])
+})
+
+test.each(['oldest', 'newest'])(
+  '%s sort crosses priority groups and pages without losing ties',
+  async (sort) => {
+    const { app, db } = setup()
+    const first = insertTicket(db, { ...data, body: 'feature request' }, 10)
+    const tied = [
+      insertTicket(db, data, 20).id,
+      insertTicket(db, { ...data, body: 'Outage' }, 20).id,
+    ].sort()
+    const last = insertTicket(db, data, 30)
+    const expected = [first.id, ...tied, last.id]
+    if (sort === 'newest') expected.reverse()
+    const page = (await app.inject().get('/api/tickets').query({ sort, limit: '2' })).json()
+    const cursor = page.next_cursor
+    expect(cursor).toBeTruthy()
+    const next = (await app.inject().get('/api/tickets').query({ sort, limit: '2', cursor })).json()
+    expect([...page.tickets, ...next.tickets].map((row) => row.id)).toEqual(expected)
+    expect(next.next_cursor).toBeNull()
+    expect((await app.inject().get('/api/tickets').query({ cursor })).statusCode).toBe(400)
+    expect((await app.inject().get('/api/tickets?sort=unknown')).statusCode).toBe(400)
+  },
+)
+
+test('a new outage outranks a backlog and stays in Active until resolved', async () => {
+  const { app, db } = setup()
+  // The inbox shows ten rows. Oldest-first ordering would put this outage on page 31.
+  for (let i = 0; i < 300; i++) insertTicket(db, data, i + 1)
+  const created = await app
+    .inject()
+    .post('/api/tickets')
+    .payload({ ...data, subject: 'Checkout unavailable', body: 'Service is down across all locations' })
+  expect(created.statusCode).toBe(201)
+  const { id } = created.json()
+  const url = created.headers.location!
+  const active = '/api/tickets?status=active&limit=10'
+  const firstPage = (await app.inject().get(active)).json()
+  expect(firstPage.tickets[0]).toMatchObject({ id, priority: 'urgent', status: 'open' })
+
+  const urgent = active + '&priority=urgent'
+  await app.inject().patch(url).payload({ status: 'in_progress' })
+  expect((await app.inject().get(urgent)).json().tickets).toMatchObject([{ id, status: 'in_progress' }])
+
+  await app.inject().patch(url).payload({ status: 'resolved' })
+  expect((await app.inject().get(urgent)).json().tickets).toEqual([])
+  const resolved = '/api/tickets?status=resolved&priority=urgent&q=checkout%20locations'
+  expect((await app.inject().get(resolved)).json().tickets).toMatchObject([{ id, status: 'resolved' }])
+})
+
+test('the urgent shortcut counts unfinished tickets across pages and reflects edits', async () => {
+  const { app, db } = setup()
+  const count = async () => (await app.inject().get('/api/tickets/urgent-count')).json().count
+  const outage = { ...data, body: 'Service is down' }
+  insertTicket(db, data)
+  insertTicket(db, outage, 1, 'resolved')
+  expect(await count()).toBe(0)
+
+  for (let i = 0; i < 12; i++) insertTicket(db, outage)
+  const ticket = insertTicket(db, outage, 2, 'in_progress')
+  expect(await count()).toBe(13)
+
+  const url = '/api/tickets/' + ticket.id
+  await app.inject().patch(url).payload({ status: 'resolved' })
+  expect(await count()).toBe(12)
+  await app.inject().patch(url).payload({ status: 'open' })
+  expect(await count()).toBe(13)
+  await app.inject().patch(url).payload({ priority: 'high' })
+  expect(await count()).toBe(12)
+})

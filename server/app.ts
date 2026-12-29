@@ -6,6 +6,7 @@ import Fastify, {
 import type { DatabaseSync } from 'node:sqlite'
 import {
   priorities,
+  sortOrders,
   statuses,
   validate,
   type Filters,
@@ -13,7 +14,14 @@ import {
   type TicketChanges,
 } from '../shared/tickets.ts'
 import { decodeCursor } from './pagination.ts'
-import { getTicket, insertTicket, listTickets, updateTicket } from './repository.ts'
+import {
+  countUrgent,
+  getTicket,
+  insertTicket,
+  listTags,
+  listTickets,
+  updateTicket,
+} from './repository.ts'
 
 // Fastify checks the JSON shape before the handlers run. Shared validation
 // then checks the content, such as a subject that becomes empty after trimming.
@@ -38,6 +46,7 @@ const listSchema = {
   properties: {
     priority,
     status: { type: 'string', enum: [...statuses, 'active'] },
+    sort: { type: 'string', enum: sortOrders },
     q: { type: 'string', maxLength: 200 },
     cursor: { type: 'string', minLength: 1, maxLength: 256 },
     limit: { type: 'string', pattern: '^([1-9][0-9]?|100)$' },
@@ -105,13 +114,16 @@ export function buildApp(db: DatabaseSync) {
       .send({ error: { code: 'INTERNAL_ERROR', message: 'Could not process this request.' } })
   })
 
+  app.get('/api/tags', () => listTags(db))
+  app.get('/api/tickets/urgent-count', () => ({ count: countUrgent(db) }))
+
   type ListQuery = Filters & { cursor?: string; limit?: string }
   app.get<{ Querystring: ListQuery }>(
     '/api/tickets',
     { schema: { querystring: listSchema } },
     (request, reply) => {
       const { cursor, limit, ...filters } = request.query
-      const after = cursor ? decodeCursor(cursor) : undefined
+      const after = cursor ? decodeCursor(cursor, filters.sort) : undefined
       if (cursor && (!after || (filters.priority && after.priority !== filters.priority))) {
         return invalid(reply, 'Invalid cursor. Restart from the first page.')
       }

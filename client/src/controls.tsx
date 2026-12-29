@@ -1,4 +1,5 @@
 import {
+  ArrowDownWideNarrow,
   ChevronDown,
   ChevronsUp,
   ChevronUp,
@@ -12,7 +13,14 @@ import {
   X,
 } from 'lucide-react'
 import { useState, useEffect, type ReactNode } from 'react'
-import { statuses, priorities, type Status, type Priority, type Filters } from '../../shared/tickets'
+import {
+  statuses,
+  priorities,
+  sortOrders,
+  type Status,
+  type Priority,
+  type Filters,
+} from '../../shared/tickets'
 
 const labels = {
   urgent: 'Urgent',
@@ -23,6 +31,9 @@ const labels = {
   in_progress: 'In progress',
   resolved: 'Resolved',
   active: 'Active',
+  priority: 'Priority first',
+  newest: 'Newest first',
+  oldest: 'Oldest first',
 }
 const icons = {
   urgent: ChevronsUp,
@@ -81,6 +92,7 @@ export function Select<T extends string>({
         {icon}
         <select
           className="control"
+          title={value === 'active' ? 'Open and in-progress tickets' : label}
           aria-label={label}
           aria-invalid={!!error}
           value={value}
@@ -120,13 +132,13 @@ export function Toolbar({
   }, [text, filters])
   return (
     <div className="toolbar">
-      <div className="relative grow">
+      <div className="relative grow min-w-0">
         <Search className="search-icon" size={19} />
         <input
           className="control search"
           aria-label="Search tickets"
           maxLength={200}
-          placeholder="Search tickets by subject or description"
+          placeholder="Search text, tags or ID"
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
@@ -161,6 +173,14 @@ export function Toolbar({
         value={filters.priority ?? ''}
         icon={<ListFilter size={18} />}
         change={(priority) => change({ ...filters, priority: priority || undefined })}
+      />
+      <Select
+        emptyLabel="Sort tickets"
+        label="Sort tickets"
+        items={sortOrders}
+        value={filters.sort ?? 'priority'}
+        icon={<ArrowDownWideNarrow size={17} />}
+        change={(sort) => change({ ...filters, sort })}
       />
       <button
         className="secondary refresh"

@@ -2,6 +2,42 @@ import { useEffect, useState } from 'react'
 import type { Filters, Inbox } from '../../shared/tickets'
 import { request, RequestError } from './api'
 
+// Keep the header current without replacing the visible page or the agent's draft.
+function useUrgentCount(reload: number) {
+  const [count, setCount] = useState<number>()
+  useEffect(() => {
+    let pending: AbortController | undefined
+    async function check() {
+      if (document.hidden || pending) return
+      const controller = new AbortController()
+      pending = controller
+      try {
+        const data = await request<{ count: number }>('/urgent-count', {
+          signal: controller.signal,
+          cache: 'no-store',
+        })
+        if (!controller.signal.aborted) setCount(data.count)
+      } catch {
+        // An unavailable count must never look like a confirmed zero.
+        if (!controller.signal.aborted) setCount(undefined)
+      } finally {
+        pending = undefined
+      }
+    }
+    check()
+    const timer = window.setInterval(check, 30_000)
+    window.addEventListener('focus', check)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      pending?.abort()
+      window.clearInterval(timer)
+      window.removeEventListener('focus', check)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [reload])
+  return count
+}
+
 /** Fetch one filtered page. Changing filters or saving a ticket invalidates the cursor history. */
 export function useInbox() {
   const [filters, setFilters] = useState<Filters>({ status: 'active' })
@@ -12,6 +48,7 @@ export function useInbox() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string>()
   const [reload, setReload] = useState(0)
+  const urgentCount = useUrgentCount(reload)
   useEffect(() => {
     // Ten rows make the second page reachable in the small demo inbox.
     const query = new URLSearchParams({ limit: '10' })
@@ -35,6 +72,7 @@ export function useInbox() {
   }, [filters, reload, cursor])
 
   return {
+    urgentCount,
     page,
     loading,
     error,

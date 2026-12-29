@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Check, Inbox as InboxIcon, Plus } from 'lucide-react'
-import type { Ticket } from '../../shared/tickets'
+import type { Filters, Ticket } from '../../shared/tickets'
 import { useInbox } from './useInbox'
 import { request, RequestError } from './api'
 import { TicketForm } from './TicketForm'
@@ -12,7 +12,7 @@ const narrow = () => window.matchMedia('(max-width: 760px)').matches
 /** Coordinate the queue and the editor. A filter change can hide a row while its draft stays open. */
 export function App() {
   const inbox = useInbox()
-  const { page, loading, error, filters, change } = inbox
+  const { page, loading, error, filters, change, urgentCount } = inbox
   const [selectedId, setSelectedId] = useState<string>()
   const [ticket, setTicket] = useState<Ticket>()
   const [detailError, setDetailError] = useState<RequestError>()
@@ -95,6 +95,19 @@ export function App() {
     requestAnimationFrame(() => lastRow.current?.focus())
   }
 
+  function showQueue(next: Filters) {
+    // Desktop keeps the editor mounted. A phone has room for only one pane.
+    if (narrow()) {
+      if (!canLeave()) return
+      detailRequest.current?.abort()
+      setCreating(false)
+      setSelectedId(undefined)
+      setTicket(undefined)
+    }
+    change(next)
+    resetSearch((n) => n + 1)
+  }
+
   function handleSave(data: Ticket) {
     detailRequest.current?.abort()
     setNotice(creating ? 'Ticket created' : 'Changes saved')
@@ -114,8 +127,29 @@ export function App() {
           <div className="flex items-center">
             <img src="/mark.svg" width="38" height="38" alt="" />
             <span className="brand">OmniLynx</span>
-            <h1>Support inbox</h1>
+            <h1>
+              <span>Support </span>inbox
+            </h1>
           </div>
+          <button
+            type="button"
+            className="urgent-shortcut"
+            disabled={saving}
+            title={
+              urgentCount === undefined
+                ? 'Count unavailable. Show unresolved urgent tickets'
+                : 'Show all open and in-progress urgent tickets'
+            }
+            onClick={() => showQueue({ status: 'active', priority: 'urgent' })}
+          >
+            <span aria-live="polite" aria-atomic="true">
+              Urgent · {urgentCount ?? '—'}
+              <span className="sr-only">
+                {' '}
+                {urgentCount === undefined ? 'count unavailable' : 'unresolved tickets'}
+              </span>
+            </span>
+          </button>
           <button
             className="primary new"
             disabled={saving || creating}
@@ -143,10 +177,7 @@ export function App() {
           <TicketList
             inbox={inbox}
             selected={creating ? undefined : selectedId}
-            onClear={() => {
-              inbox.change({})
-              resetSearch((n) => n + 1)
-            }}
+            onClear={() => showQueue({})}
             onSelect={(id, row) => {
               if (!canLeave()) return
               lastRow.current = row
@@ -162,7 +193,17 @@ export function App() {
             {creating || ticket ? (
               <>
                 {!creating && outsideCurrentPage && (
-                  <p className="info">This ticket is outside the current queue view.</p>
+                  <p className="info">
+                    This ticket is outside the current queue view.{' '}
+                    <button
+                      type="button"
+                      className="underline font-semibold"
+                      disabled={saving}
+                      onClick={() => showQueue({ q: ticket.id })}
+                    >
+                      Show in queue
+                    </button>
+                  </p>
                 )}
                 <TicketForm
                   key={creating ? 'new' : selectedId + '-' + formKey}

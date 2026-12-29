@@ -1,33 +1,41 @@
 # Support ticket inbox
 
-An agent opening the inbox sees open and in-progress tickets together, with urgent issues first. I chose oldest first within each priority so agents can work down the queue without newer requests continually pushing older ones back. A steady stream of urgent tickets can still delay lower priorities.
+A shared inbox for support agents to find urgent requests, correct priorities and resolve tickets. The default **Active** view keeps open and in-progress work together.
+
+**Urgent** shows the number of unresolved urgent tickets across all pages, even during a search. Click it to clear filters and open that queue. The count refreshes after saves, on window focus and every 30 seconds while visible. Background checks leave the list and draft in place. A dash means the count is unavailable.
 
 ## Run locally
 
-Use Node.js 24.12 or newer and npm. From the repository root, run
+Use Node.js 24.12+ and npm. From the repository root, run
 
 ```sh
 npm ci
 npm run dev
 ```
 
-Open [localhost:5173](http://localhost:5173) or the address Vite prints. Vite forwards `/api` to Fastify on port 3100. Node includes SQLite and may print an experimental warning on 24.12.
+Open [localhost:5173](http://localhost:5173) or the URL Vite prints. The first run creates `tickets.sqlite` with 20 sample tickets. Edits persist. This demo has no sign-in, so use fictional data.
 
-The first run puts 20 fictional tickets in `tickets.sqlite`. Edits survive a restart. For a fresh inbox, stop the app and run `DB_PATH=demo.sqlite npm run dev` with a new filename. This local demo has no sign-in, so use fictional customer details.
+<details>
+<summary>Try a priority correction</summary>
 
-## Try a priority correction
+1. Create a ticket with `sam@studio.example`, the subject `Billing question` and the description `I was charged twice for my subscription.` It starts as **Urgent**.
+2. After confirming a pending hold, change the priority to **Medium**, add the tag `billing` and save.
+3. Resolve it. It leaves **Active**. Find it under **Resolved** by searching for `billing subscription`.
+4. Reopen it and switch back to **Active**. The [priority correction and tag](server/tests/inbox.test.ts) survive both status changes.
 
-1. Click **New ticket**. Use `sam@studio.example`, the subject `Billing question` and the description `I think I was charged twice for my subscription.`
-2. Create the ticket. It opens as **Urgent** because of “charged twice”.
-3. Suppose the agent confirms the second entry is a pending hold. Change the priority to **Medium**, add the tag `billing` and click **Save changes**.
-4. Mark it **Resolved** and save. It leaves the Active queue. Filter by **Resolved** and search for `billing subscription`. One word matches the subject and the other matches the description.
-5. Change the status back to **Open**, save and switch to **Active**. The ticket still has the agent's priority and tag.
+</details>
 
-The [API tests](server/tests/inbox.test.ts) cover this same sequence.
+## Triage decisions
 
-## How priority works
+### Which ticket comes first?
 
-The [classifier](server/classify.ts) runs once on creation, including for seed tickets. It checks the subject and description separately. The first matching row wins. Matching ignores case, repeated whitespace and straight versus curly apostrophes.
+I used [TeamDynamix](https://solutions.teamdynamix.com/TDClient/1965/Portal/KB/Article/22108/Managing-Ticketing-Service-Level-Agreements-SLAs) at ITS for over two years. As a Consultant 2, I tracked first-response and resolution deadlines. Urgent tickets always came first. During peak periods, an overdue Low ticket could jump ahead of a High ticket that still had time left.
+
+Without agreed deadlines, I chose **Urgent → High → Medium → Low**, oldest first within each group. Routine requests can slip during a rush. Agents can choose **Oldest first** to review the backlog or **Newest first** for arrivals.
+
+### How is priority assigned?
+
+I interpreted `priority: null` in the sample as the state before classification. The API rejects client-supplied priorities on creation. The [classifier](server/classify.ts) checks the subject and body separately for whole words and phrases, ignoring case. The first matching row wins.
 
 | Initial priority | Matching words or phrases |
 | --- | --- |
@@ -36,41 +44,94 @@ The [classifier](server/classify.ts) runs once on creation, including for seed t
 | Low | feature request, copy of my invoice, invoice copy, documentation typo |
 | Medium | No match |
 
-I chose signals about the actual problem. “ASAP” alone gets Medium. Simple rules are easy to inspect, but “no outage” still triggers Urgent. That's why agents can override the result and later edits leave it alone.
+“ASAP” alone gets Medium. “No outage” still triggers Urgent, while “Every user gets a 503” falls back to Medium. The rules run only on creation so agents can correct mistakes without a later status change undoing their work.
 
-## Design decisions
+### Finding and updating tickets
 
-- **Storage.** One [SQLite table](server/schema.sql) holds a prefixed UUID, customer email, subject, body, creation time, status, priority and tags. Time is stored in Unix milliseconds and returned as a UTC string. Tags are trimmed, lowercased and deduplicated. A JSON array works here because agents edit tags on one ticket at a time and never query them independently.
-- **API.** [Fastify](server/app.ts) serves four routes. `GET /api/tickets` returns summaries and a cursor. `POST /api/tickets` creates a ticket. `GET` and `PATCH` on `/api/tickets/:id` return the full ticket, including body and tags. The UI requests `status=active` explicitly. Omitting status includes resolved tickets. Search requires every term to appear in either text field and handles ASCII case differences.
-- **Editing.** [React](client/src/TicketForm.tsx) keeps a local draft until Save. The form and API share [content checks](shared/tickets.ts), and Fastify also checks incoming JSON types and allowed fields. [Parameterized SQL](server/repository.ts) updates only the submitted fields. Two agents editing different fields preserve each other's changes. For the same field, the last write wins.
-- **Fetching.** One [React hook](client/src/useInbox.ts) handles queue reads, filters and page history with Fetch. It cancels obsolete requests when filters change. With one inbox and an explicit refresh, I kept caching out of scope.
+- **Search** accepts a full or short ticket ID. For text, every term must match somewhere in the subject, body or tags. Terms can match across fields.
+- **[Save changes](client/src/TicketForm.tsx)** sends edited fields together. Autosaving Resolved could remove the ticket from Active before the agent finishes tagging it. Failed saves preserve the draft. If two agents edit the same field, the last save wins.
 
-## Verification
+## Architecture
 
-| Command | What it does |
+```mermaid
+flowchart LR
+    UI["React + TypeScript<br/>Tailwind CSS"] <-->|Fetch| Vite["Vite dev server<br/>localhost:5173"]
+    Vite <-->|"/api"| API["Fastify on Node.js<br/>localhost:3100"]
+    API <-->|"Parameterized SQL"| DB[("SQLite<br/>tickets.sqlite")]
+```
+
+- **React and Vite.** A split view keeps the queue visible while agents read or create tickets. On phones, Back restores the filtered list.
+- **Node.js over Python.** React already needed JavaScript tooling. TypeScript on both sides lets the form and API [share validation rules](shared/tickets.ts).
+- **Fastify over Express.** Built-in request validation and testing let me verify that invalid updates leave the stored ticket unchanged.
+- **SQLite over Postgres.** A local file keeps setup simple. I'd revisit Postgres if simultaneous writes became a bottleneck.
+- **SQL over an ORM.** With one table, [parameterized SQL](server/repository.ts) made the ordering easy to inspect. I maintain the mapping between rows and TypeScript types myself.
+
+## Data model
+
+At ITS, missing dates could hide aging tickets. The server sets `created_at` on every [ticket](server/schema.sql) and preserves it on reopening.
+
+| Field | SQLite type | Meaning |
+| --- | --- | --- |
+| `id` | TEXT | Primary key, a UUID prefixed with `t_` |
+| `customer_email` | TEXT | Customer's email address |
+| `subject`, `body` | TEXT | Original report, limited to 200 and 10,000 characters respectively |
+| `created_at` | INTEGER | Unix milliseconds, returned as a UTC string by the API |
+| `status` | TEXT | `open` (initial), `in_progress` or `resolved` |
+| `priority` | TEXT | `urgent`, `high`, `medium` or `low` |
+| `tags` | TEXT | JSON array, initially `[]` if omitted. Tags are trimmed, lowercased and deduplicated |
+
+Storing tags on each ticket simplifies edits, but listing suggestions scans the table.
+
+## API
+
+| [Route](server/app.ts) | Behaviour |
 | --- | --- |
-| `npm test` | Runs 17 Vitest tests covering priority rules, API errors, persistence, filtering and pagination with isolated SQLite databases |
-| `npm run build` | Type-checks the client and server and builds the React frontend |
-| `npm run benchmark` | Generates 100,000 tickets in memory, prints query plans and timings, and checks every page against an independent sort |
+| `GET /api/tickets` | Returns summaries and `next_cursor`. Accepts `status`, `priority`, `q`, `sort`, `limit` and `cursor`. |
+| `GET /api/tickets/urgent-count` | Counts open and in-progress urgent tickets across the entire inbox. |
+| `GET /api/tickets/:id` | Returns the full ticket including body and tags. |
+| `POST /api/tickets` | Accepts `customer_email`, `subject`, `body` and optional `tags`. Returns `201` and a `Location` header. |
+| `PATCH /api/tickets/:id` | Updates `status`, `priority` or `tags` together or separately. `tags: []` clears tags. |
+| `GET /api/tags` | Lists distinct tags in use. |
 
-### Stretch goal — sorting and pagination at 100,000 tickets
+The inbox requests `status=active`. Omit `status` for all tickets. Invalid fields reject the whole update with `400`.
 
-The UI shows 10 rows per page. The API defaults to 50. Each [cursor](server/pagination.ts) records the last displayed priority, creation time and ID. The ID breaks ties when tickets arrive in the same millisecond. The server reads up to four priority groups in order, letting SQLite seek into the `(priority, created_at, id)` index. A priority edit can move a ticket between pages, so saving or refreshing returns to page one.
+## Stretch goal — browsing 100,000 tickets
 
-The [benchmark](server/benchmark.ts) verified all 100,000 IDs across 2,000 pages on a fixed dataset. These are median SQLite repository times from 15 runs after warm-up on an Apple M2 with Node 24.12 and SQLite 3.50.4. The deep page uses a known cursor. HTTP and rendering time are excluded.
+At 300 requests a day, the inbox would reach 100,000 tickets in under a year. I chose pagination over deployment or AI suggestions to test how well agents could browse that backlog.
 
-| Query | Before index | With index |
+Offset pagination supports page jumps but requires skipping earlier matches. A [cursor](server/pagination.ts) lets SQLite resume from the last priority, creation time and ID. The ID breaks timestamp ties. Priority changes can move tickets between pages, so saving returns to page one.
+
+The [benchmark](server/benchmark.ts) compared 2,000 priority-ordered pages against an independent sort of the same fixed dataset. **All 100,000 IDs matched in order.** The indexes removed the extra sort, but an unsuccessful search still checked every candidate’s text and tags.
+
+| Query | Without ordering indexes | With ordering indexes |
 | --- | ---: | ---: |
-| First active page | 7.28 ms | 0.13 ms |
-| Active page after 60,000 matches | 6.87 ms | 0.13 ms |
-| Text search with no matches | 85.95 ms | 81.97 ms |
+| First active page | 8.168 ms | 0.195 ms |
+| Newest active tickets | 34.987 ms | 0.177 ms |
+| Active page after 60,000 matches | 7.689 ms | 0.189 ms |
+| Text search with no matches | 125.335 ms | 119.480 ms |
 
-The index removes the temporary sort. An unsuccessful substring search still has to read every candidate's text.
+*Median of 15 runs after warm-up, 50 tickets per page, Apple M2, Node 24.12, SQLite 3.50.4. One reader, in-memory SQLite, known cursor for the deep page. Excludes HTTP and rendering.*
+
+## How I tested the inbox
+
+**Automated tests.** `npm test` runs 23 [Vitest cases](server/tests/inbox.test.ts). I tested the classifier directly and sent requests through Fastify against fresh in-memory SQLite databases. One test adds an outage to a backlog of 300 High tickets. It must appear first, stay in Active while in progress, then leave Active and remain searchable under Resolved. Other cases cover the global urgent count, invalid writes, priority corrections and page boundaries.
+
+**Browser checks.** In Chromium, I used Playwright to verify that a new outage updated the count without disturbing a filtered queue or unsaved draft. With 15 urgent tickets, the shortcut showed 10 on page one and 5 on page two. I also checked mobile navigation and recovery from a failed count request. These browser checks ran locally and are separate from `npm test`.
+
+**Build and performance.** `npm run build` type-checks the app and builds the frontend. `npm run benchmark` generates a separate dataset, prints SQLite query plans and timings, and checks page order. It measures one reader, so it doesn't establish how many agents can work concurrently.
 
 ## With another day
 
-I'd first add a revision check so a second agent sees a conflict and can keep their draft. I'd also automate the browser workflow above, especially switching tickets with unsaved edits.
+At ITS, a ticket waiting on a customer looked just like one waiting on us. The distinction was buried in a note.
+
+I'd add **Waiting for customer** with a required follow-up date. The ticket would return to Active when due and stay visible until someone followed up. I'd check that a Friday follow-up still appears on Monday even if nobody opened the inbox all weekend.
 
 ## Time and AI use
 
-About 1½ hours overall, including roughly an hour of planning, an initial build under 30 minutes and a review pass. I used Codex to explore design choices, generate and revise the implementation and sample data, write tests, check browser workflows, run benchmarks and edit this README.
+I spent about **3½ hours** on design, implementation, testing and review.
+
+**Implementation.** I made the product and architecture decisions after exploring alternatives with Codex using Matt Pocock’s `grill-me` approach. Codex generated and revised code, wrote tests, ran benchmarks and helped edit this README.
+
+**Frontend design.** I used Codex’s `design-taste-frontend` skill to review the [OmniLynx site](https://www.omnilynx.ai/) and its stylesheet. I adapted its Manrope headings, Inter body text and teal palette for a denser inbox, with 14px controls and 15px ticket subjects on desktop. [shadcn/ui’s combobox](https://ui.shadcn.com/docs/components/combobox) informed the [custom React tag picker](client/src/TagPicker.tsx).
+
+**Review.** Two Codex agents checked requirements and code quality separately. One caught stale ticket details after a refresh. I used Superpowers and Playwright to verify the fix across two tabs while preserving unsaved edits.

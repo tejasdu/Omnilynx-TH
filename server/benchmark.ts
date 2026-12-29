@@ -16,10 +16,12 @@ function random(n: number) {
   return Math.floor((state / 2 ** 32) * n)
 }
 
-const index = db.prepare("SELECT sql FROM sqlite_schema WHERE name='queue_order'").get()!
-db.exec('DROP INDEX queue_order')
+const indexes = db
+  .prepare("SELECT sql FROM sqlite_schema WHERE name IN ('queue_order','created_order')")
+  .all()
+db.exec('DROP INDEX queue_order; DROP INDEX created_order')
 const insert = db.prepare(
-  'INSERT INTO tickets (id,customer_email,subject,body,created_at,status,priority) VALUES (?,?,?,?,?,?,?)',
+  'INSERT INTO tickets (id,customer_email,subject,body,created_at,status,priority,tags) VALUES (?,?,?,?,?,?,?,?)',
 )
 db.exec('BEGIN')
 for (let i = 0; i < size; i++) {
@@ -36,6 +38,7 @@ for (let i = 0; i < size; i++) {
     1_780_000_000_000 + Math.floor(i / 8) * 60000,
     statuses[random(3)],
     priorities[random(4)],
+    i % 3 === 0 ? '[]' : JSON.stringify([subject.split(' ')[0].toLowerCase()]),
   )
 }
 db.exec('COMMIT')
@@ -63,6 +66,7 @@ const deep = db
 
 const cases: [string, Filters, Position?][] = [
   ['Active first', { status: 'active' }],
+  ['Newest first', { status: 'active', sort: 'newest' }],
   ['Active deep', { status: 'active' }, deep],
   ['Open high', { status: 'open', priority: 'high' }],
   ['Active reset', { status: 'active', q: 'reset' }],
@@ -70,10 +74,12 @@ const cases: [string, Filters, Position?][] = [
 ]
 
 for (const phase of ['Before', 'After']) {
-  if (phase === 'After') db.exec(String(index.sql))
+  if (phase === 'After') for (const index of indexes) db.exec(String(index.sql))
   console.log(phase + ' index')
   for (const [name, filters, after] of cases) {
-    const example = pageQuery(filters, filters.priority ?? after?.priority ?? 'urgent', after, limit + 1)
+    const group =
+      filters.sort === 'newest' ? undefined : (filters.priority ?? after?.priority ?? 'urgent')
+    const example = pageQuery(filters, group, after, limit + 1)
     const plan = db.prepare('EXPLAIN QUERY PLAN ' + example.sql).all(...example.params)
     const run = () => listTickets(db, filters, after, limit)
     run()

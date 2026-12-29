@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { Check, Clock3, Copy, Mail, Plus, Tag, X } from 'lucide-react'
+import { Check, Clock3, Copy, Mail, Plus, X } from 'lucide-react'
 import {
+  shortId,
   statuses,
   priorities,
   validate,
@@ -12,10 +13,7 @@ import {
 } from '../../shared/tickets'
 import { request, RequestError } from './api'
 import { Marker, Select } from './controls'
-
-function parseTags(text: string) {
-  return text.trim() ? text.split(',') : []
-}
+import { draftTags, TagPicker } from './TagPicker'
 
 // The discard prompt and PATCH must agree on what changed. Ignore differences
 // in tag casing and spacing because the server normalizes them on write.
@@ -60,7 +58,7 @@ function TicketHeader({ ticket }: { ticket: Ticket }) {
             </>
           ) : (
             <>
-              Ticket #{ticket.id.slice(2, 10).toUpperCase()} <Copy size={14} />
+              Ticket {shortId(ticket.id)} <Copy size={14} />
             </>
           )}
         </button>
@@ -93,16 +91,17 @@ export function TicketForm({ ticket, onSave, onDirty, cancel, setSaving, saving 
   const [text, setText] = useState({ customer_email: '', subject: '', body: '' })
   const [status, setStatus] = useState(ticket?.status ?? 'open')
   const [priority, setPriority] = useState(ticket?.priority ?? 'medium')
-  const [tagText, setTagText] = useState(ticket?.tags.join(', ') ?? '')
+  const [selectedTags, setSelectedTags] = useState(ticket?.tags ?? [])
+  const [tagText, setTagText] = useState('')
   const [errors, setErrors] = useState<FieldErrors>({})
   const [error, setError] = useState('')
 
-  const tags = parseTags(tagText)
+  const tags = draftTags(selectedTags, tagText)
   const newTicket: CreateTicket = { ...text, tags }
   const payload = ticket ? changedFields(ticket, { status, priority, tags }) : newTicket
   const dirty = ticket
     ? Object.keys(payload).length > 0
-    : Boolean(tagText || text.body || text.subject || text.customer_email)
+    : Boolean(tags.length || text.body || text.subject || text.customer_email)
 
   useEffect(() => {
     onDirty(dirty)
@@ -236,28 +235,16 @@ export function TicketForm({ ticket, onSave, onDirty, cancel, setSaving, saving 
             {field('body', 'Description', 'What happened?')}
           </>
         )}
-        <label className="field">
-          Tags
-          <span className="relative">
-            <Tag size={16} className="tag-icon" />
-            <input
-              className="control tags"
-              aria-label="Tags"
-              value={tagText}
-              aria-invalid={!!errors.tags}
-              onChange={(e) => {
-                setTagText(e.target.value)
-                validateField('tags', { tags: parseTags(e.target.value) })
-              }}
-              placeholder="Add tags"
-            />
-          </span>
-          {errors.tags ? (
-            <small role="alert">{errors.tags}</small>
-          ) : (
-            <span className="hint">Separate tags with commas</span>
-          )}
-        </label>
+        <TagPicker
+          selected={selectedTags}
+          input={tagText}
+          error={errors.tags}
+          onChange={(next, input) => {
+            setSelectedTags(next)
+            setTagText(input)
+            validateField('tags', { tags: draftTags(next, input) }, true)
+          }}
+        />
         {error && (
           <p className="error mt-4" role="alert">
             {error}

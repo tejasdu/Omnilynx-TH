@@ -10,3 +10,4 @@ CREATE TABLE IF NOT EXISTS tickets (
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS queue_order ON tickets(priority, created_at, id);
+CREATE INDEX IF NOT EXISTS created_order ON tickets(created_at, id);

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { SearchX } from 'lucide-react'
+import { shortId } from '../../shared/tickets'
 import { Badge } from './controls'
 import type { useInbox } from './useInbox'
 
@@ -30,6 +31,7 @@ export function TicketList({ inbox, selected, onSelect, onClear }: Props) {
 
   useEffect(() => {
     list.current?.scrollTo(0, 0)
+    list.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' })
   }, [page])
 
   return (
@@ -70,6 +72,7 @@ export function TicketList({ inbox, selected, onSelect, onClear }: Props) {
               <span className="flex items-center gap-2">
                 <Badge value={row.priority} />
                 <Badge value={row.status} />
+                <span className="row-id">{shortId(row.id)}</span>
               </span>
             </button>
           ))

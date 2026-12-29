@@ -21,6 +21,16 @@ export function openDatabase(path = ':memory:') {
   return db
 }
 
+const activeStatus = "status IN ('open', 'in_progress')"
+
+// Ignore the visible page and filters so an agent can spot urgent work from any view.
+export function countUrgent(db: DatabaseSync) {
+  const row = db
+    .prepare(`SELECT count(*) AS total FROM tickets WHERE priority = 'urgent' AND ${activeStatus}`)
+    .get()!
+  return Number(row.total)
+}
+
 const summaryColumns = 'id, customer_email, subject, status, priority, created_at'
 
 type Row = Omit<Summary, 'created_at'> & { created_at: number }
@@ -28,47 +38,86 @@ function summary(row: Row): Summary {
   return { ...row, created_at: new Date(row.created_at).toISOString() }
 }
 
-/** Build one priority group's query. The benchmark explains this same SQL. */
+// Suggestions come from saved tickets, including those outside the current page.
+export function listTags(db: DatabaseSync) {
+  const rows = db
+    .prepare(
+      `
+    SELECT DISTINCT tag.value AS name FROM tickets, json_each(tickets.tags) AS tag
+    WHERE tickets.tags <> '[]' ORDER BY name
+  `,
+    )
+    .all()
+  return rows.map((row) => String(row.name))
+}
+
+/** Build the same query used for browsing and EXPLAIN in the benchmark. */
 export function pageQuery(
   filters: Filters,
-  priority: Priority,
+  priority: Priority | undefined,
   after: Position | undefined,
   limit: number,
 ) {
-  const clauses = ['priority = ?']
-  const params: (string | number)[] = [priority]
-  // The cursor only bounds its own group. An older ticket in the next
-  // priority group is still eligible for this page.
-  if (after?.priority === priority) {
-    clauses.push('(created_at, id) > (?, ?)')
+  const clauses: string[] = []
+  const params: (string | number)[] = []
+  const descending = filters.sort === 'newest'
+  if (priority) {
+    clauses.push('priority = ?')
+    params.push(priority)
+  }
+  // Date sorting uses one range. In priority order, the cursor only bounds
+  // its own group, so an older record in the next group is still eligible.
+  if (after && (priority === undefined || priority === after.priority)) {
+    clauses.push(`(created_at, id) ${descending ? '<' : '>'} (?, ?)`)
     params.push(after.created_at, after.id)
   }
-  if (filters.status === 'active') clauses.push("status IN ('open', 'in_progress')")
+  if (filters.status === 'active') clauses.push(activeStatus)
   else if (filters.status) {
     clauses.push('status = ?')
     params.push(filters.status)
   }
-  for (const term of filters.q?.trim().split(/\s+/) ?? []) {
-    if (!term) continue
-    // instr treats % and _ literally. Each term can match either field.
-    clauses.push('(instr(lower(subject), lower(?)) OR instr(lower(body), lower(?)))')
-    params.push(term, term)
+  const query = filters.q?.trim() ?? ''
+  const shortId = /^(?:ticket\s+)?#([a-f0-9]{8})$/i.exec(query)
+  if (/^t_[a-f0-9-]{36}$/i.test(query)) {
+    clauses.push('id = ?')
+    params.push(query.toLowerCase())
+  } else if (shortId) {
+    // Short IDs are prefixes. Return all matches in case two IDs start alike.
+    clauses.push('id GLOB ?')
+    params.push('t_' + shortId[1].toLowerCase() + '*')
+  } else if (query) {
+    for (const term of query.split(/\s+/)) {
+      // instr treats % and _ literally. Match tag values, not JSON punctuation.
+      const matches = [
+        'instr(lower(subject), lower(?))',
+        'instr(lower(body), lower(?))',
+        "(tags <> '[]' AND EXISTS (SELECT 1 FROM json_each(tags) WHERE instr(value, ?)))",
+      ]
+      params.push(term, term, term.toLowerCase())
+      if (/^[a-f0-9]{8}$/i.test(term)) {
+        matches.push('id GLOB ?')
+        params.push('t_' + term.toLowerCase() + '*')
+      }
+      clauses.push('(' + matches.join(' OR ') + ')')
+    }
   }
-  const sql = `SELECT ${summaryColumns} FROM tickets WHERE ${clauses.join(' AND ')}
-    ORDER BY created_at, id LIMIT ?`
+  const where = clauses.length ? 'WHERE ' + clauses.join(' AND ') : ''
+  const order = descending ? 'created_at DESC, id DESC' : 'created_at, id'
+  const sql = `SELECT ${summaryColumns} FROM tickets ${where} ORDER BY ${order} LIMIT ?`
   return { sql, params: [...params, limit] }
 }
 
 /**
- * Fill one page in severity order. Reading at most four index ranges lets
- * SQLite use (priority, created_at, id) without sorting by a CASE expression.
+ * Date sorts use one range. Priority order uses up to four ranges so
+ * SQLite can use (priority, created_at, id) without sorting by a CASE expression.
  */
 export function listTickets(db: DatabaseSync, filters: Filters, after?: Position, limit = 50): Inbox {
   const rows: Row[] = []
   const startIndex = after ? priorities.indexOf(after.priority) : 0
-  const remainingPriorities = filters.priority ? [filters.priority] : priorities.slice(startIndex)
+  const byDate = filters.sort === 'newest' || filters.sort === 'oldest'
+  const groups = byDate || filters.priority ? [filters.priority] : priorities.slice(startIndex)
 
-  for (const priority of remainingPriorities) {
+  for (const priority of groups) {
     const rowsNeeded = limit + 1 - rows.length
     const { sql, params } = pageQuery(filters, priority, after, rowsNeeded)
     rows.push(...(db.prepare(sql).all(...params) as Row[]))
@@ -77,7 +126,7 @@ export function listTickets(db: DatabaseSync, filters: Filters, after?: Position
   // Peek one row ahead, but resume after the last row actually returned.
   return {
     tickets: rows.slice(0, limit).map(summary),
-    next_cursor: rows.length > limit ? encodeCursor(rows[limit - 1]) : null,
+    next_cursor: rows.length > limit ? encodeCursor(rows[limit - 1], filters.sort) : null,
   }
 }
 

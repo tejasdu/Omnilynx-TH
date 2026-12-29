@@ -17,7 +17,13 @@ export interface Ticket extends Summary {
 }
 export type CreateTicket = Pick<Ticket, 'subject' | 'body' | 'customer_email'> & { tags?: string[] }
 export type TicketChanges = Partial<Pick<Ticket, 'priority' | 'status' | 'tags'>>
-export type Filters = { status?: Status | 'active'; priority?: Priority; q?: string }
+export const sortOrders = ['priority', 'newest', 'oldest'] as const
+export type SortOrder = (typeof sortOrders)[number]
+export type Filters = { status?: Status | 'active'; priority?: Priority; q?: string; sort?: SortOrder }
+
+export function shortId(id: string) {
+  return '#' + id.slice(2, 10).toUpperCase()
+}
 export type Inbox = { tickets: Summary[]; next_cursor: string | null }
 export type FieldErrors = Record<string, string>
 
