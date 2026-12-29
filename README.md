@@ -126,6 +126,23 @@ At ITS, a ticket waiting on a customer looked just like one waiting on us. The d
 
 I'd add **Waiting for customer** with a required follow-up date. The ticket would return to Active when due and stay visible until someone followed up. I'd check that a Friday follow-up still appears on Monday even if nobody opened the inbox all weekend.
 
+**Deadline-based triage.** I'd build on the approach we used at ITS and the [SLA-based views in Zendesk](https://support.zendesk.com/hc/en-us/articles/5604663490458-Using-SLA-policies). My proposed internal resolution targets would be:
+
+| Priority | Target from creation |
+| --- | ---: |
+| Urgent | 4 hours |
+| High | 12 hours |
+| Medium | 24 hours |
+| Low | 72 hours |
+
+I'd confirm these targets with the support team. Urgent tickets would always come first, with the rest ordered by their earliest resolution deadline. A Low ticket that's been open for 74 hours would come ahead of a High ticket created an hour ago. This helps older requests receive attention during a backlog.
+
+For a fixed policy, SQLite could calculate `deadline_at` as a virtual generated column using creation time and priority. I'd keep the clock running while a ticket is in progress, use amber for the final hour and red for overdue tickets, and expose the deadline in a tooltip. Reopening would retain the original creation time. I'd update the cursor and index for this ordering and rerun the 100,000-ticket benchmark. First-response targets would need separate tracking of actual customer replies.
+
+**Ownership and handoffs.** At ITS we manually claimed tickets, and senior consultants sometimes took over sensitive cases. I'd add agent assignment and a database update that allows only one agent to claim an unassigned ticket. A version check on edits would also prevent agents from unknowingly overwriting each other's changes.
+
+I'd start with the follow-up workflow in the extra day, then prototype deadline ordering. Ownership and conflict protection would be the next step as the shared inbox grows. If the additional fields and entities make database mappings harder to maintain, I'd evaluate Drizzle for typed queries and migrations.
+
 ## Time and AI use
 
 I spent about **3½ hours** on design, implementation, testing and review.
