@@ -1,0 +1,13 @@
+# Dependencies, build output and test artefacts
+node_modules/
+dist/
+coverage/
+*.log
+
+# Local data and configuration
+*.sqlite*
+*.db*
+.env*
+.DS_Store
+.vscode/
+.idea/
